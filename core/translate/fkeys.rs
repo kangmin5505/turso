@@ -1201,6 +1201,8 @@ fn emit_fk_parent_key_probe(
 /// child row has no index of the cast values. A partial index cannot find
 /// the rows, because it has no entries for the child rows that fail its WHERE
 /// clause. An index method, such as an FTS index, has no B-tree to seek.
+/// The affinities of its key columns must suit the comparison affinities,
+/// otherwise a seek would miss child rows.
 fn child_index_for_fk(
     resolver: &Resolver,
     database_id: usize,
@@ -1233,6 +1235,9 @@ fn child_index_for_fk(
                                 &ic.name,
                                 cc,
                             ) && ic.collation == *column.child_search_collation()
+                                && fk_ref.child_table.columns()[column.child_pos]
+                                    .affinity()
+                                    .index_affinity_ok(column.comparison_affinity)
                         })
             })
             .cloned()
