@@ -76,8 +76,14 @@ fn column_type(bki_type: &str) -> Option<&'static str> {
         // column of that type has only the operators that PostgreSQL has
         // for an oid, and statements of the frontend and its tests still
         // use an oid as an integer (`objoid - 100000`). An `int4` column
-        // takes them, and holds each oid below 2^31. This is `oid` once
-        // those statements are changed.
+        // takes them. This is `oid` once those statements are changed.
+        //
+        // FIXME(registered-types): An oid of PostgreSQL is an unsigned
+        // integer of 4 bytes, with values up to 4294967295. An `int4`
+        // column refuses an oid from 2^31 on, which needs the range of an
+        // `int8`. No built-in row has such an oid, and the oid counter of
+        // a database starts at 16384. The type `oid`, with the full range
+        // of an oid, replaces this.
         "oid" => "int4",
         "bool" => "bool",
         // Without the quotes, `char` is the type `character(1)`.
