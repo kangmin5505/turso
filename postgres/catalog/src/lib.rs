@@ -348,14 +348,13 @@ mod tests {
     fn a_catalog_has_the_sql_of_a_sqlite_table() {
         assert_eq!(
             PgCast::CREATE_SQL,
-            "CREATE TABLE pg_cast(oid int4 NOT NULL, castsource int4 NOT NULL, \
+            "CREATE TABLE pg_cast(oid int4 PRIMARY KEY, castsource int4 NOT NULL, \
              casttarget int4 NOT NULL, castfunc int4 NOT NULL, \
              castcontext \"char\" NOT NULL, castmethod \"char\" NOT NULL) STRICT"
         );
         assert_eq!(
             PgCast::INDEX_SQL,
             [
-                "CREATE UNIQUE INDEX pg_cast_oid_index ON pg_cast(oid)",
                 "CREATE UNIQUE INDEX pg_cast_source_target_index ON pg_cast(castsource, casttarget)",
             ]
         );
@@ -368,12 +367,10 @@ mod tests {
             ]
         );
         assert!(PgDepend::CREATE_SQL.starts_with("CREATE TABLE pg_depend(classid int4 NOT NULL,"));
-        // pg_proc has the unique indexes on its oid, and on its name and
-        // argument types.
+        // pg_proc keeps the unique index on its name and argument types.
         assert_eq!(
             PgProc::INDEX_SQL,
             [
-                "CREATE UNIQUE INDEX pg_proc_oid_index ON pg_proc(oid)",
                 "CREATE UNIQUE INDEX pg_proc_proname_args_nsp_index ON pg_proc(proname, proargtypes, pronamespace)"
             ]
         );
@@ -450,14 +447,13 @@ mod tests {
     }
 
     /// A built-in row has one value for each column of `CREATE_SQL`, and a
-    /// catalog with a unique index on its `oid` has its rows in oid order.
+    /// catalog whose `oid` is the rowid has its rows in oid order.
     #[test]
     fn each_builtin_row_fits_the_table() {
         let mut oid_catalogs = 0;
         for table in &BUILTIN_CATALOGS {
             let columns = column_names(table.create_sql);
-            let oid_index = format!("CREATE UNIQUE INDEX {0}_oid_index ON {0}(oid)", table.name);
-            let oid_is_key = table.index_sql.contains(&oid_index.as_str());
+            let oid_is_key = table.create_sql.contains("(oid int4 PRIMARY KEY,");
             if oid_is_key {
                 oid_catalogs += 1;
                 assert_eq!(columns[0], "oid");

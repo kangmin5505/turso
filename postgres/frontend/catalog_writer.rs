@@ -28,15 +28,10 @@ pub(crate) struct CatalogWriter {
     table_name: String,
     table_cursor: usize,
     column_count: usize,
-    /// The position of the `INTEGER PRIMARY KEY` column, which is the `oid`
-    /// of a catalog that has one. The record of a row holds NULL there, and
+    /// The position of the column that is the rowid, which is the `oid` of
+    /// a catalog that has one. The record of a row holds NULL there, and
     /// the value is the rowid.
     rowid_alias: Option<usize>,
-    /// The position of the column `oid` of a catalog whose rows an oid
-    /// identifies, when the column is not the rowid. The rowid of a row is
-    /// then its oid too, so that a statement finds the row of an object by
-    /// the rowid, and a write of a row puts the rowid in the column.
-    oid_column: Option<usize>,
     /// The position of the column with the oid of the object that a row
     /// belongs to. None for a table that has no built-in rows.
     object_oid_column: Option<usize>,
@@ -52,8 +47,8 @@ struct IndexCursor {
 }
 
 /// The registers of one row of a catalog: one for each column, in a row
-/// from `columns`, and `rowid`. The register of the `INTEGER PRIMARY KEY`
-/// column holds NULL. Its value is in `rowid`.
+/// from `columns`, and `rowid`. The register of the column that is the rowid
+/// holds NULL. Its value is in `rowid`.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct RowRegs {
     pub(crate) columns: usize,
@@ -88,9 +83,6 @@ impl CatalogWriter {
     ) -> Result<Option<Self>> {
         let writer = Self::open_table(program, schema, catalog.name(), catalog.index_count())?;
         Ok(writer.map(|writer| Self {
-            oid_column: catalog
-                .oid_column()
-                .filter(|column| writer.rowid_alias != Some(*column)),
             object_oid_column: Some(catalog.object_oid_column()),
             ..writer
         }))
@@ -172,7 +164,6 @@ impl CatalogWriter {
             table_cursor,
             column_count: columns.len(),
             rowid_alias: columns.iter().position(|column| column.is_rowid_alias()),
-            oid_column: None,
             object_oid_column: None,
             indexes,
         }))
@@ -200,8 +191,7 @@ impl CatalogWriter {
     /// The registers of a new row whose rowid is the next oid of the
     /// database. The rowid of a catalog table is the oid of the object that
     /// the row describes, so every catalog takes its oids here, from the one
-    /// counter of [`crate::oids`]. The insert of the row puts the oid in the
-    /// column `oid` of a catalog whose `oid` is not the rowid.
+    /// counter of [`crate::oids`].
     pub(crate) fn alloc_row_with_oid(
         &self,
         program: &mut ProgramBuilder,
@@ -220,7 +210,6 @@ impl CatalogWriter {
     /// Inserts `row`. Fails when a unique index already has its key, and
     /// when the row belongs to a built-in object.
     pub(crate) fn insert(&self, program: &mut ProgramBuilder, row: &RowRegs) {
-        self.set_oid_column(program, row);
         self.refuse_builtin_object(program, row);
         for index in &self.indexes {
             self.insert_key(program, index, row, Duplicates::Refuse);
@@ -238,7 +227,6 @@ impl CatalogWriter {
     /// caller writes the tombstone of the built-in row in the same
     /// statement. Fails when a unique index already has its key.
     pub(crate) fn insert_replacing_builtin(&self, program: &mut ProgramBuilder, row: &RowRegs) {
-        self.set_oid_column(program, row);
         for index in &self.indexes {
             self.insert_key(program, index, row, Duplicates::Refuse);
         }
@@ -435,18 +423,6 @@ impl CatalogWriter {
             description_reg: None,
         });
         program.preassign_label_to_next_insn(allowed);
-    }
-
-    /// Puts the rowid of the new row `row`, which is its oid, in the column
-    /// `oid` of a catalog whose `oid` is not the rowid.
-    fn set_oid_column(&self, program: &mut ProgramBuilder, row: &RowRegs) {
-        if let Some(column) = self.oid_column {
-            program.emit_insn(Insn::Copy {
-                src_reg: row.rowid,
-                dst_reg: row.column(column),
-                extra_amount: 0,
-            });
-        }
     }
 
     fn write_row(&self, program: &mut ProgramBuilder, row: &RowRegs, flag: InsertFlags) {

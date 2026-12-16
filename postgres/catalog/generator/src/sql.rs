@@ -10,14 +10,21 @@ use crate::column::Field;
 pub(crate) struct TableSql {
     /// The `CREATE TABLE` statement.
     pub(crate) create_sql: String,
-    /// One `CREATE INDEX` statement for each index of the catalog, in the
-    /// order of the file.
+    /// One `CREATE INDEX` statement for each index of the catalog, except
+    /// the unique index on the rowid column, in the order of the file.
     pub(crate) index_sql: Vec<String>,
 }
 
 impl TableSql {
-    /// The SQL of `catalog`, whose columns are `fields`.
-    pub(crate) fn of_catalog(catalog: &Catalog, fields: &[Field]) -> Result<Self, String> {
+    /// The SQL of `catalog`, whose columns are `fields`. `rowid_column` is
+    /// the column that is the `int4 PRIMARY KEY`, if there is one. An
+    /// `int4` that is the PRIMARY KEY of its table is the rowid of the
+    /// table, as an `INTEGER PRIMARY KEY` is in SQLite.
+    pub(crate) fn of_catalog(
+        catalog: &Catalog,
+        fields: &[Field],
+        rowid_column: Option<&str>,
+    ) -> Result<Self, String> {
         let mut columns = Vec::with_capacity(fields.len());
         for field in fields {
             let column_type = column_type(field.bki_type).ok_or_else(|| {
@@ -26,7 +33,11 @@ impl TableSql {
                     field.name, field.bki_type
                 )
             })?;
-            columns.push(if field.nullable {
+            columns.push(if Some(field.name) == rowid_column {
+                // A NULL in a rowid column gives a new rowid, so NOT NULL
+                // does not apply.
+                format!("{} {column_type} PRIMARY KEY", field.name)
+            } else if field.nullable {
                 format!("{} {column_type}", field.name)
             } else {
                 format!("{} {column_type} NOT NULL", field.name)
@@ -42,6 +53,10 @@ impl TableSql {
 
         let mut index_sql = Vec::with_capacity(catalog.indexes.len());
         for index in &catalog.indexes {
+            if index.unique && rowid_column.is_some_and(|rowid| index.columns == [rowid]) {
+                // The rowid is unique, and the table is in rowid order.
+                continue;
+            }
             for column in &index.columns {
                 if !fields.iter().any(|field| field.name == column) {
                     return Err(format!(
@@ -142,31 +157,41 @@ declare unique index pg_cast_source_target_index 2661 on pg_cast using btree(cas
 declare index pg_cast_func_index 9999 on pg_cast using btree(castfunc oid_ops)
 ";
 
-    fn table_sql(bki: &str) -> Result<TableSql, String> {
+    fn table_sql(bki: &str, rowid_column: Option<&str>) -> Result<TableSql, String> {
         let catalogs = parse(bki).unwrap();
         let fields = Field::of_catalog(&catalogs[0]).unwrap();
-        TableSql::of_catalog(&catalogs[0], &fields)
+        TableSql::of_catalog(&catalogs[0], &fields, rowid_column)
     }
 
-    /// No column is the rowid of the table, so the unique index on `oid`
-    /// is an index as the other ones.
     #[test]
-    fn the_oid_is_an_int4_with_its_unique_index() {
-        let sql = table_sql(PG_CAST).unwrap();
+    fn the_oid_is_the_int4_primary_key_and_its_index_is_left_out() {
+        let sql = table_sql(PG_CAST, Some("oid")).unwrap();
         assert_eq!(
             sql.create_sql,
-            "CREATE TABLE pg_cast(oid int4 NOT NULL, castsource int4 NOT NULL, \
+            "CREATE TABLE pg_cast(oid int4 PRIMARY KEY, castsource int4 NOT NULL, \
              casttarget int4 NOT NULL, castfunc int4 NOT NULL, castcontext \"char\" NOT NULL, \
              castmethod \"char\" NOT NULL) STRICT"
         );
         assert_eq!(
             sql.index_sql,
             [
-                "CREATE UNIQUE INDEX pg_cast_oid_index ON pg_cast(oid)",
                 "CREATE UNIQUE INDEX pg_cast_source_target_index ON pg_cast(castsource, casttarget)",
                 "CREATE INDEX pg_cast_func_index ON pg_cast(castfunc)",
             ]
         );
+    }
+
+    #[test]
+    fn without_a_rowid_column_each_index_is_kept() {
+        let sql = table_sql(PG_CAST, None).unwrap();
+        assert!(sql
+            .create_sql
+            .starts_with("CREATE TABLE pg_cast(oid int4 NOT NULL, castsource int4 NOT NULL,"));
+        assert_eq!(
+            sql.index_sql[0],
+            "CREATE UNIQUE INDEX pg_cast_oid_index ON pg_cast(oid)"
+        );
+        assert_eq!(sql.index_sql.len(), 3);
     }
 
     #[test]
@@ -175,7 +200,7 @@ declare index pg_cast_func_index 9999 on pg_cast using btree(castfunc oid_ops)
                    proname = name ,\n procost = float4 ,\n prosecdef = bool ,\n \
                    proargtypes = oidvector FORCE NOT NULL ,\n proargnames = _text ,\n \
                    proargdefaults = pg_node_tree FORCE NULL ,\n probin = text\n )\n";
-        let sql = table_sql(bki).unwrap();
+        let sql = table_sql(bki, None).unwrap();
         assert_eq!(
             sql.create_sql,
             "CREATE TABLE pg_proc(oid int4 NOT NULL, proname name NOT NULL, \
@@ -189,7 +214,7 @@ declare index pg_cast_func_index 9999 on pg_cast using btree(castfunc oid_ops)
     fn an_index_on_a_column_that_does_not_exist_stops_the_generation() {
         let bki = "create pg_am 2601\n (\n oid = oid\n )\n\
                    declare index pg_am_name_index 2651 on pg_am using btree(amname name_ops)\n";
-        let error = table_sql(bki).err().unwrap();
+        let error = table_sql(bki, None).err().unwrap();
         assert_eq!(
             error,
             "index pg_am_name_index is on amname, which is not a column"

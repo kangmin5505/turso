@@ -165,8 +165,8 @@ pub(crate) fn create_missing_catalog_tables(
 /// A catalog of [`CATALOG_TABLES`]: what its [`CatalogTable`] says, and the
 /// SQL of its stored table.
 pub(crate) struct Catalog {
-    /// The catalog as core reads its `CREATE TABLE`: its name and its
-    /// columns.
+    /// The catalog as core reads its `CREATE TABLE`: its name, its columns
+    /// and its rowid.
     table: BTreeTable,
     /// For each column, how the overlay reads a value of a built-in row.
     readers: Vec<BuiltinReader>,
@@ -284,12 +284,14 @@ impl Catalog {
         self.table.columns().len()
     }
 
-    /// The position of the column `oid`, when it alone is the key of the
-    /// catalog: a row is then an object, and its oid identifies it.
-    pub(crate) fn oid_column(&self) -> Option<usize> {
+    /// Whether the key is the `oid` column, which is the rowid: an `int4`
+    /// that is the PRIMARY KEY of its table. The table of the catalog is
+    /// read without the types of a database, so it does not say that the
+    /// column is the rowid, as the stored table does.
+    fn key_is_rowid(&self) -> bool {
         match self.key() {
-            [column] if self.columns()[*column] == "oid" => Some(*column),
-            _ => None,
+            [column] => self.table.columns()[*column].primary_key(),
+            _ => false,
         }
     }
 
@@ -797,11 +799,20 @@ impl VirtualTableCursor for CatalogCursor {
         self.advance()
     }
 
-    /// The rowid of the current row: the index of a built-in row in the
-    /// built-in rows plus 1, and minus the rowid of a stored row, so that
+    /// The rowid of the current row. For a catalog whose key is `oid`, it
+    /// is the oid. For another catalog, it is the index of a built-in row
+    /// in the built-in rows plus 1, and minus the rowid of a stored row, so that
     /// no two rows have the same rowid.
     fn rowid(&self) -> i64 {
         match self.current {
+            Current::Builtin(_) | Current::Stored(_) if self.catalog.key_is_rowid() => {
+                match &self.row[0] {
+                    Value::Numeric(Numeric::Integer(oid)) => *oid,
+                    other => {
+                        unreachable!("the oid of a row of {} is {other:?}", self.catalog.name())
+                    }
+                }
+            }
             Current::Builtin(index) => index as i64 + 1,
             Current::Stored(rowid) => -rowid,
             Current::Done => 0,
@@ -1038,19 +1049,13 @@ mod tests {
             "SELECT objoid, classoid, objsubid, description, rowid \
              FROM pg_description WHERE objoid = ?1 AND classoid = ?2"
         );
-        // A catalog whose key is its oid has a unique index on it, and no
-        // column that is the rowid. pg_collation is not on the list, but
-        // its stored table would have this SQL.
+        // A catalog whose key is its oid. pg_collation is not on the list,
+        // but its stored table would have this SQL.
         let collation = Catalog::of::<PgCollation>();
-        assert_eq!(collation.oid_column(), Some(0));
-        assert_eq!(description.oid_column(), None);
-        assert!(collation.table.get_rowid_alias_column().is_none());
+        assert!(collation.key_is_rowid());
         assert!(
-            collation.create_sql[0].starts_with("CREATE TABLE pg_collation (oid int4 NOT NULL,")
+            collation.create_sql[0].starts_with("CREATE TABLE pg_collation (oid int4 PRIMARY KEY,")
         );
-        assert!(collation.create_sql.contains(
-            &"CREATE UNIQUE INDEX pg_collation_oid_index ON pg_collation (oid)".to_string()
-        ));
         assert_eq!(
             collation.select_sql[1],
             format!(
@@ -1066,7 +1071,7 @@ mod tests {
         let overlay_sql = |catalog| CatalogVTab(catalog).schema(&[]).unwrap();
         assert_eq!(
             overlay_sql(catalog::<PgEnum>()),
-            "CREATE TABLE pg_enum (oid int4 NOT NULL, enumtypid int4 NOT NULL, \
+            "CREATE TABLE pg_enum (oid int4 PRIMARY KEY, enumtypid int4 NOT NULL, \
              enumsortorder float4 NOT NULL, enumlabel name NOT NULL, \
              tableoid int4 HIDDEN) STRICT"
         );

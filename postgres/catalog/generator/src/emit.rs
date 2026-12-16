@@ -493,12 +493,10 @@ declare unique index pg_namespace_oid_index 2685 on pg_namespace using btree(oid
         let mut code = String::new();
         emit_catalog(&mut code, &catalogs[0]).unwrap();
         assert!(code.contains(
-            "const CREATE_SQL: &'static str = \"CREATE TABLE pg_namespace(oid int4 NOT NULL, \
+            "const CREATE_SQL: &'static str = \"CREATE TABLE pg_namespace(oid int4 PRIMARY KEY, \
              nspname name NOT NULL, nspacl text) STRICT\";"
         ));
-        assert!(
-            code.contains("\"CREATE UNIQUE INDEX pg_namespace_oid_index ON pg_namespace(oid)\"")
-        );
+        assert!(code.contains("const INDEX_SQL: &'static [&'static str] = &[];"));
     }
 
     #[test]

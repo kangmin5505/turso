@@ -65,9 +65,10 @@
 //!
 //! A column is `NOT NULL` when PostgreSQL makes it NOT NULL: the column
 //! list forces it with `FORCE NOT NULL`, or the column and each column
-//! before it have a type of fixed width, as `genbki.pl` decides. No column
-//! is the rowid of the table: the unique index on `oid` is an index of
-//! `INDEX_SQL`, as the other ones.
+//! before it have a type of fixed width, as `genbki.pl` decides. When a
+//! unique index is on the column `oid` alone, `oid` is the
+//! `int4 PRIMARY KEY`, which is the rowid of the table, and `INDEX_SQL`
+//! leaves out that index.
 //!
 //! A column has a type of PostgreSQL that the PostgreSQL frontend
 //! registers. It is the type of the column in PostgreSQL when the frontend
