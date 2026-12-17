@@ -29,7 +29,6 @@ use crate::{
     sync::{Arc, OnceLock, Weak},
     translate::{collate::CollationSeq, emitter::Resolver},
     vdbe::{
-        affinity::Affinity,
         builder::{CursorType, QueryMode},
         insn::{CmpInsFlags, ConstraintInfo, FkCount, FkCounterKind, Insn, Subprogram},
         BranchOffset, PreparedProgram,
@@ -240,8 +239,8 @@ pub(super) fn open_read_table(
     tcur
 }
 
-/// Copy the registers at `src_start` + `key_positions` to a fresh block and apply index affinities.
-/// A key column compared with BLOB affinity gets none, as in SQLite.
+/// Copy the registers at `src_start` + `key_positions` to a fresh block and apply comparison affinities.
+/// A REAL child affinity would round a large integer key to a neighbor.
 /// Returns the destination start register.
 #[inline]
 fn copy_with_affinity(
@@ -265,14 +264,7 @@ fn copy_with_affinity(
             count,
             affinities: key_positions
                 .iter()
-                .map(|&pos| {
-                    let column = &fk_ref.columns[pos];
-                    match column.comparison_affinity {
-                        Affinity::Blob => Affinity::Blob,
-                        _ => fk_ref.child_table.columns()[column.child_pos].affinity(),
-                    }
-                    .aff_mask()
-                })
+                .map(|&pos| fk_ref.columns[pos].comparison_affinity.aff_mask())
                 .collect(),
         });
     }
